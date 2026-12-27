@@ -224,6 +224,26 @@ struct cb_framebuffer {
   UINT8     blue_mask_size;
   UINT8     reserved_mask_pos;
   UINT8     reserved_mask_size;
+  UINT8     orientation;
+  UINT8     flags;
+  UINT8     padding;
+};
+
+#define CB_FRAMEBUFFER_DUAL_PIPE  BIT1
+
+#define CB_TAG_GPIO  0x0013
+struct cb_gpio {
+  UINT32    port;
+  UINT32    polarity;
+  UINT32    value;
+  CHAR8     name[16];
+};
+
+struct cb_gpios {
+  UINT32            tag;
+  UINT32            size;
+  UINT32            count;
+  struct cb_gpio    gpios[0];
 };
 
 #define CB_TAG_VDAT  0x0015
@@ -263,6 +283,17 @@ struct cb_smmstorev2 {
   UINT8     unused[3];       /* Set to zero */
 } __attribute__ ((packed));
 
+#define CB_TAG_BOARD_CONFIG  0x0040
+struct cb_board_config {
+  UINT32    tag;
+  UINT32    size;
+  UINT64    fw_config;
+  UINT32    board_id;
+  UINT32    ram_code;
+  UINT32    sku_id;
+  UINT64    fw_config_override_mask; // Optional in older tables.
+};
+
 /*
  * Machine-friendly version of a system firmware component.  A component is
  * identified by a GUID.  coreboot is an obvious main component but there could
@@ -290,6 +321,64 @@ struct cb_range {
   UINT64    range_start;
   UINT32    range_size;
 } __attribute__ ((packed));
+
+/** Consume one complete record from a coreboot table. **/
+STATIC
+inline
+struct cb_record *
+CbNextRecord (
+  IN OUT UINT8  **Cursor,
+  IN OUT UINTN  *Remaining
+  )
+{
+  struct cb_record  *Record;
+
+  Record = (VOID *)*Cursor;
+  if ((*Remaining < sizeof (*Record)) || (Record->size < sizeof (*Record)) ||
+      (Record->size > *Remaining) || ((Record->size & 3) != 0))
+  {
+    return NULL;
+  }
+
+  *Remaining -= Record->size;
+  *Cursor    += Record->size;
+  return Record;
+}
+
+/** Look up a record within a bounded coreboot table, including its header. **/
+STATIC
+inline
+VOID *
+CbFindRecord (
+  IN struct cb_header  *Header,
+  IN UINTN             Size,
+  IN UINT32            Tag
+  )
+{
+  struct cb_record  *Record;
+  UINT8             *Cursor;
+  UINTN             Remaining;
+  UINTN             Index;
+
+  if ((Header == NULL) || (Size < sizeof (*Header)) ||
+      (Header->signature != CB_HEADER_SIGNATURE) ||
+      (Header->header_bytes != sizeof (*Header)) ||
+      (Header->table_bytes > Size - sizeof (*Header)))
+  {
+    return NULL;
+  }
+
+  Cursor    = (UINT8 *)(Header + 1);
+  Remaining = Header->table_bytes;
+  for (Index = 0; Index < Header->table_entries; Index++) {
+    Record = CbNextRecord (&Cursor, &Remaining);
+    if ((Record == NULL) || (Record->tag == Tag)) {
+      return Record;
+    }
+  }
+
+  return NULL;
+}
 
 /* Helpful macros */
 

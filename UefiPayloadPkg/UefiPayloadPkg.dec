@@ -21,6 +21,8 @@
   PayloadEntryHelperLib|Include/Library/PayloadEntryHelperLib.h
 
 [Guids]
+  ## Include/Guid/CbCorebootTableHob.h
+  gUefiPayloadCbTableHobGuid = { 0x7c2e9a14, 0x5b83, 0x4d6f, { 0x91, 0x0a, 0x3e, 0x7c, 0x48, 0xb2, 0xd5, 0x60 } }
   #
   ## Defines the token space for the UEFI Payload Package PCDs.
   #

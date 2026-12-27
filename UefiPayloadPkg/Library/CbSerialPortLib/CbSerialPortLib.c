@@ -60,6 +60,10 @@ SerialPortInitialize (
     return RETURN_DEVICE_ERROR;
   }
 
+  if (CbMemRef->size < sizeof (*CbMemRef)) {
+    return RETURN_COMPROMISED_DATA;
+  }
+
   mCbConsole = (VOID *)(UINTN)CbMemRef->cbmem_addr;  // Support PEI and DXE
   if (mCbConsole == NULL) {
     return RETURN_DEVICE_ERROR;

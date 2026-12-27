@@ -127,7 +127,8 @@ IsValidCbTable (
 {
   UINT16  CheckSum;
 
-  if ((Header == NULL) || (Header->table_bytes == 0)) {
+  if ((Header == NULL) || (Header->header_bytes != sizeof (*Header)) ||
+      (Header->table_bytes == 0) || (Header->table_bytes > SIZE_1MB)) {
     return FALSE;
   }
 
@@ -170,11 +171,10 @@ GetParameterBase (
   )
 {
   struct cb_header  *Header;
-  struct cb_record  *Record;
-  UINT8             *TmpPtr;
-  UINT8             *CbTablePtr;
-  UINTN             Idx;
-  EFI_STATUS        Status;
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
+  struct cb_forward  *Forward;
+  UINTN              Address;
+#endif
 
   //
   // coreboot could pass coreboot table to UEFI payload
@@ -184,55 +184,26 @@ GetParameterBase (
     return Header;
   }
 
-  //
-  // Find simplified coreboot table in memory range 0 ~ 4KB.
-  // Some GCC version does not allow directly access to NULL pointer,
-  // so start the search from 0x10 instead.
-  //
-  for (Idx = 16; Idx < 4096; Idx += 16) {
-    Header = (struct cb_header *)Idx;
-    if (Header->signature == CB_HEADER_SIGNATURE) {
+  // Only PC firmware exposes the legacy low-memory table.
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
+  for (Address = 16; Address < SIZE_4KB; Address += 16) {
+    Header = (struct cb_header *)Address;
+    if ((Header->signature == CB_HEADER_SIGNATURE) && IsValidCbTable (Header)) {
+      Forward = CbFindRecord (Header, SIZE_4KB - Address, CB_TAG_FORWARD);
+      if ((Forward != NULL) && (Forward->size >= sizeof (*Forward))) {
+        Header = (VOID *)(UINTN)ReadUnaligned64 (&Forward->forward);
+        if (IsValidCbTable (Header)) {
+          PcdSet64S (PcdBootloaderParameter, (UINTN)Header);
+          return Header;
+        }
+      }
+
       break;
     }
   }
+#endif
 
-  if (Idx >= 4096) {
-    return NULL;
-  }
-
-  //
-  // Check the coreboot header
-  //
-  if (!IsValidCbTable (Header)) {
-    return NULL;
-  }
-
-  //
-  // Find full coreboot table in high memory
-  //
-  CbTablePtr = NULL;
-  TmpPtr     = (UINT8 *)Header + Header->header_bytes;
-  for (Idx = 0; Idx < Header->table_entries; Idx++) {
-    Record = (struct cb_record *)TmpPtr;
-    if (Record->tag == CB_TAG_FORWARD) {
-      CbTablePtr = (VOID *)(UINTN)((struct cb_forward *)(UINTN)Record)->forward;
-      break;
-    }
-
-    TmpPtr += Record->size;
-  }
-
-  //
-  // Check the coreboot header in high memory
-  //
-  if (!IsValidCbTable ((struct cb_header *)CbTablePtr)) {
-    return NULL;
-  }
-
-  Status = PcdSet64S (PcdBootloaderParameter, (UINTN)CbTablePtr);
-  ASSERT_EFI_ERROR (Status);
-
-  return CbTablePtr;
+  return NULL;
 }
 
 /**
@@ -250,26 +221,13 @@ FindCbTag (
   )
 {
   struct cb_header  *Header;
-  struct cb_record  *Record;
-  UINT8             *TmpPtr;
-  UINT8             *TagPtr;
-  UINTN             Idx;
 
-  Header = (struct cb_header *)GetParameterBase ();
-
-  TagPtr = NULL;
-  TmpPtr = (UINT8 *)Header + Header->header_bytes;
-  for (Idx = 0; Idx < Header->table_entries; Idx++) {
-    Record = (struct cb_record *)TmpPtr;
-    if (Record->tag == Tag) {
-      TagPtr = TmpPtr;
-      break;
-    }
-
-    TmpPtr += Record->size;
+  Header = GetParameterBase ();
+  if (Header == NULL) {
+    return NULL;
   }
 
-  return TagPtr;
+  return CbFindRecord (Header, sizeof (*Header) + Header->table_bytes, Tag);
 }
 
 /**
@@ -470,6 +428,10 @@ ParseBootMode (
     return RETURN_NOT_FOUND;
   }
 
+  if (CbBootMode->size < sizeof (*CbBootMode)) {
+    return RETURN_COMPROMISED_DATA;
+  }
+
   switch (CbBootMode->boot_mode) {
     case LB_BOOT_MODE_NORMAL:
       *Mode = BOOT_WITH_FULL_CONFIGURATION;
@@ -570,6 +532,10 @@ ParseSerialInfo (
     return RETURN_NOT_FOUND;
   }
 
+  if (CbSerial->size < sizeof (*CbSerial)) {
+    return RETURN_COMPROMISED_DATA;
+  }
+
   SerialPortInfo->BaseAddr    = CbSerial->baseaddr;
   SerialPortInfo->RegWidth    = CbSerial->regwidth;
   SerialPortInfo->Type        = CbSerial->type;
@@ -597,6 +563,7 @@ ParseGfxInfo (
 {
   struct cb_framebuffer                 *CbFbRec;
   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION  *GfxMode;
+  UINT64                                PixelsPerScanLine;
 
   if (GfxInfo == NULL) {
     return RETURN_INVALID_PARAMETER;
@@ -605,6 +572,23 @@ ParseGfxInfo (
   CbFbRec = FindCbTag (CB_TAG_FRAMEBUFFER);
   if (CbFbRec == NULL) {
     return RETURN_NOT_FOUND;
+  }
+
+  if ((CbFbRec->size < OFFSET_OF (struct cb_framebuffer, orientation)) ||
+      (CbFbRec->bits_per_pixel == 0) || (CbFbRec->bytes_per_line == 0) ||
+      (CbFbRec->x_resolution == 0) || (CbFbRec->y_resolution == 0) ||
+      (CbFbRec->y_resolution > MAX_UINT32 / CbFbRec->bytes_per_line) ||
+      (CbFbRec->red_mask_size >= 32) || (CbFbRec->green_mask_size >= 32) ||
+      (CbFbRec->blue_mask_size >= 32) || (CbFbRec->reserved_mask_size >= 32) ||
+      (CbFbRec->red_mask_pos >= 32) || (CbFbRec->green_mask_pos >= 32) ||
+      (CbFbRec->blue_mask_pos >= 32) || (CbFbRec->reserved_mask_pos >= 32))
+  {
+    return RETURN_COMPROMISED_DATA;
+  }
+
+  PixelsPerScanLine = DivU64x32 (LShiftU64 (CbFbRec->bytes_per_line, 3), CbFbRec->bits_per_pixel);
+  if ((PixelsPerScanLine > MAX_UINT32) || (PixelsPerScanLine < CbFbRec->x_resolution)) {
+    return RETURN_COMPROMISED_DATA;
   }
 
   DEBUG ((DEBUG_INFO, "Found coreboot video frame buffer information\n"));
@@ -624,20 +608,21 @@ ParseGfxInfo (
   DEBUG ((DEBUG_INFO, "reserved_mask_pos: 0x%x\n", CbFbRec->reserved_mask_pos));
 
   GfxMode                       = &GfxInfo->GraphicsMode;
+  GfxMode->PixelFormat          = PixelBitMask;
   GfxMode->Version              = 0;
   GfxMode->HorizontalResolution = CbFbRec->x_resolution;
   GfxMode->VerticalResolution   = CbFbRec->y_resolution;
-  GfxMode->PixelsPerScanLine    = (CbFbRec->bytes_per_line << 3) / CbFbRec->bits_per_pixel;
+  GfxMode->PixelsPerScanLine    = (UINT32)PixelsPerScanLine;
   if ((CbFbRec->red_mask_pos == 0) && (CbFbRec->green_mask_pos == 8) && (CbFbRec->blue_mask_pos == 16)) {
     GfxMode->PixelFormat = PixelRedGreenBlueReserved8BitPerColor;
   } else if ((CbFbRec->blue_mask_pos == 0) && (CbFbRec->green_mask_pos == 8) && (CbFbRec->red_mask_pos == 16)) {
     GfxMode->PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
   }
 
-  GfxMode->PixelInformation.RedMask      = ((1 << CbFbRec->red_mask_size)      - 1) << CbFbRec->red_mask_pos;
-  GfxMode->PixelInformation.GreenMask    = ((1 << CbFbRec->green_mask_size)    - 1) << CbFbRec->green_mask_pos;
-  GfxMode->PixelInformation.BlueMask     = ((1 << CbFbRec->blue_mask_size)     - 1) << CbFbRec->blue_mask_pos;
-  GfxMode->PixelInformation.ReservedMask = ((1 << CbFbRec->reserved_mask_size) - 1) << CbFbRec->reserved_mask_pos;
+  GfxMode->PixelInformation.RedMask      = ((1U << CbFbRec->red_mask_size)      - 1) << CbFbRec->red_mask_pos;
+  GfxMode->PixelInformation.GreenMask    = ((1U << CbFbRec->green_mask_size)    - 1) << CbFbRec->green_mask_pos;
+  GfxMode->PixelInformation.BlueMask     = ((1U << CbFbRec->blue_mask_size)     - 1) << CbFbRec->blue_mask_pos;
+  GfxMode->PixelInformation.ReservedMask = ((1U << CbFbRec->reserved_mask_size) - 1) << CbFbRec->reserved_mask_pos;
 
   GfxInfo->FrameBufferBase = CbFbRec->physical_address;
   GfxInfo->FrameBufferSize = CbFbRec->bytes_per_line *  CbFbRec->y_resolution;
@@ -705,6 +690,10 @@ ParseSmmStoreInfo (
     return RETURN_NOT_FOUND;
   }
 
+  if (CbSSRec->size < sizeof (*CbSSRec)) {
+    return RETURN_COMPROMISED_DATA;
+  }
+
   DEBUG ((DEBUG_INFO, "Found Smm Store information\n"));
   DEBUG ((DEBUG_INFO, "block size: 0x%x\n", CbSSRec->block_size));
   DEBUG ((DEBUG_INFO, "number of blocks: 0x%x\n", CbSSRec->num_blocks));
@@ -740,7 +729,9 @@ ParseInfoString (
   struct cb_string  *CbString;
 
   CbString = FindCbTag (Id);
-  if (CbString == NULL) {
+  if ((CbString == NULL) || (CbString->size <= sizeof (*CbString)) ||
+      (ScanMem8 (CbString->string, CbString->size - sizeof (*CbString), 0) == NULL))
+  {
     return NULL;
   }
 
@@ -773,6 +764,10 @@ ParseFirmwareInfo (
   Info = FindCbTag (CB_TAG_FW_INFO);
   if (Info == NULL) {
     return RETURN_NOT_FOUND;
+  }
+
+  if (Info->size < sizeof (*Info)) {
+    return RETURN_COMPROMISED_DATA;
   }
 
   Version      = ParseInfoString (CB_TAG_VERSION);
@@ -812,7 +807,9 @@ ParseCapsules (
 {
   struct cb_header  *Header;
   struct cb_range   *Range;
-  UINT8             *TmpPtr;
+  struct cb_record  *Record;
+  UINT8             *Cursor;
+  UINTN             Remaining;
   UINTN             Idx;
 
   Header = GetParameterBase ();
@@ -820,14 +817,22 @@ ParseCapsules (
     return RETURN_NOT_FOUND;
   }
 
-  TmpPtr = (UINT8 *)Header + Header->header_bytes;
+  Cursor    = (UINT8 *)(Header + 1);
+  Remaining = Header->table_bytes;
   for (Idx = 0; Idx < Header->table_entries; Idx++) {
-    Range = (struct cb_range *)TmpPtr;
-    if (Range->tag == CB_TAG_CAPSULE) {
-      CapsuleCallback (Range->range_start, Range->range_size);
+    Record = CbNextRecord (&Cursor, &Remaining);
+    if (Record == NULL) {
+      return RETURN_COMPROMISED_DATA;
     }
 
-    TmpPtr += Range->size;
+    if (Record->tag == CB_TAG_CAPSULE) {
+      if (Record->size < sizeof (*Range)) {
+        return RETURN_COMPROMISED_DATA;
+      }
+
+      Range = (VOID *)Record;
+      CapsuleCallback (Range->range_start, Range->range_size);
+    }
   }
 
   return RETURN_SUCCESS;
