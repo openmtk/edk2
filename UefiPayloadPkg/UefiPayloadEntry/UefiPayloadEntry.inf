@@ -39,6 +39,13 @@
 
 [Sources.AARCH64]
   AArch64/DxeHandoff.c
+  AArch64/Entry.S
+
+[LibraryClasses.AARCH64]
+  ArmLib
+
+[FixedPcd.AARCH64]
+  gUefiPayloadPkgTokenSpaceGuid.PcdPayloadWorkspaceBase
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -72,6 +79,9 @@
   gUniversalPayloadSerialPortInfoGuid
   gEfiFirmwareInfoHobGuid
   gEfiSmmStoreInfoHobGuid
+
+[FeaturePcd]
+  gUefiPayloadPkgTokenSpaceGuid.PcdUsePlatformHobBuilder
 
 [FeaturePcd.IA32]
   gEfiMdeModulePkgTokenSpaceGuid.PcdDxeIplSwitchToLongMode      ## CONSUMES

@@ -11,6 +11,20 @@
 #include <Library/BaseArchLibSupport.h>
 #include "UefiPayloadEntry.h"
 
+#if defined (MDE_CPU_AARCH64)
+#define PAYLOAD_WORKSPACE  FixedPcdGet64 (PcdPayloadWorkspaceBase)
+STATIC_ASSERT (
+  (PAYLOAD_WORKSPACE == 0) ||
+  (((PAYLOAD_WORKSPACE & EFI_PAGE_MASK) == 0) &&
+   ((FixedPcdGet32 (PcdSystemMemoryUefiRegionSize) & EFI_PAGE_MASK) == 0) &&
+   (FixedPcdGet32 (PcdSystemMemoryUefiRegionSize) > SIZE_128KB) &&
+   (PAYLOAD_WORKSPACE <= MAX_UINT64 - FixedPcdGet32 (PcdSystemMemoryUefiRegionSize))),
+  "Direct entry needs a page-aligned workspace with room for the stack"
+  );
+#else
+#define PAYLOAD_WORKSPACE  0
+#endif
+
 STATIC UINT32  mTopOfLowerUsableDram = 0;
 
 EFI_MEMORY_TYPE_INFORMATION  mDefaultMemoryTypeInformation[] = {
@@ -504,14 +518,22 @@ BuildGenericHob (
   )
 {
   UINT8                        PhysicalAddressBits;
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
   EFI_RESOURCE_ATTRIBUTE_TYPE  ResourceAttribute;
-
-  // The UEFI payload FV
-  BuildMemoryAllocationHob (PcdGet32 (PcdPayloadFdMemBase), PcdGet32 (PcdPayloadFdMemSize), EfiBootServicesData);
+#endif
 
   PhysicalAddressBits = ArchGetPhysicalAddressBits ();
   BuildCpuHob (PhysicalAddressBits, 16);
 
+  if (FeaturePcdGet (PcdUsePlatformHobBuilder)) {
+    // PlatformSupportLib describes the FD and all architecture-specific MMIO.
+    return;
+  }
+
+  // The UEFI payload FV
+  BuildMemoryAllocationHob (PcdGet32 (PcdPayloadFdMemBase), PcdGet32 (PcdPayloadFdMemSize), EfiBootServicesData);
+
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
   //
   // Report Local APIC range, cause sbl HOB to be NULL, comment now
   //
@@ -523,6 +545,7 @@ BuildGenericHob (
                        );
   BuildResourceDescriptorHob (EFI_RESOURCE_MEMORY_MAPPED_IO, ResourceAttribute, 0xFEC80000, SIZE_512KB);
   BuildMemoryAllocationHob (0xFEC80000, SIZE_512KB, EfiMemoryMappedIO);
+#endif
 }
 
 /**
@@ -534,7 +557,11 @@ BuildGenericHob (
 **/
 EFI_STATUS
 EFIAPI
+#if defined (MDE_CPU_AARCH64)
+PayloadEntryPoint (
+#else
 _ModuleEntryPoint (
+#endif
   IN UINTN  BootloaderParameter
   )
 {
@@ -543,6 +570,7 @@ _ModuleEntryPoint (
   UINTN                               MemBase;
   UINTN                               HobMemBase;
   UINTN                               HobMemTop;
+  UINTN                               StackSize;
   EFI_PEI_HOB_POINTERS                Hob;
   SERIAL_PORT_INFO                    SerialPortInfo;
   UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO  *UniversalSerialPort;
@@ -555,22 +583,32 @@ _ModuleEntryPoint (
   InitializeFloatingPointUnits ();
 
   // HOB region is used for HOB and memory allocation for this module
-  MemBase    = PcdGet32 (PcdPayloadFdMemBase);
-  HobMemBase = 0;
+  if (PAYLOAD_WORKSPACE != 0) {
+    // The top of the workspace is the initial stack set up by Entry.S.
+    MemBase    = PAYLOAD_WORKSPACE;
+    HobMemBase = MemBase;
+    StackSize  = SIZE_128KB;
+  } else {
+    MemBase    = PcdGet32 (PcdPayloadFdMemBase);
+    HobMemBase = 0;
+    StackSize  = 0;
 
-  //
-  // Find a good place for HOB and memory allocation
-  //
-  ParseMemoryInfo (FindFreeMemForHobCallback, &HobMemBase);
+    //
+    // Find a good place for HOB and memory allocation
+    //
+    ParseMemoryInfo (FindFreeMemForHobCallback, &HobMemBase);
 
-  ASSERT (HobMemBase != 0);
-  if (HobMemBase == 0) {
-    HobMemBase = ALIGN_VALUE (MemBase + PcdGet32 (PcdPayloadFdMemSize), SIZE_1MB);
+    ASSERT (HobMemBase != 0);
+    if (HobMemBase == 0) {
+      HobMemBase = ALIGN_VALUE (MemBase + PcdGet32 (PcdPayloadFdMemSize), SIZE_1MB);
+    }
   }
 
   HobMemTop = HobMemBase + FixedPcdGet32 (PcdSystemMemoryUefiRegionSize);
-
-  HobInfo = HobConstructor ((VOID *)MemBase, (VOID *)HobMemTop, (VOID *)HobMemBase, (VOID *)HobMemTop);
+  HobInfo   = HobConstructor ((VOID *)MemBase, (VOID *)HobMemTop, (VOID *)HobMemBase, (VOID *)(HobMemTop - StackSize));
+  if (StackSize != 0) {
+    BuildStackHob (HobMemTop - StackSize, StackSize);
+  }
 
   //
   // Build serial port info
@@ -601,10 +639,11 @@ _ModuleEntryPoint (
   DEBUG ((DEBUG_INFO, "MemBase       = 0x%llx\n", (UINT64)MemBase));
   DEBUG ((DEBUG_INFO, "HobMemBase    = 0x%llx\n", (UINT64)HobMemBase));
 
-  // Build HOB based on information from Bootloader
-  Status = BuildHobFromBl (HobInfo);
+  // The bootloader stack convention is independent of the platform's
+  // ability to use the default PC memory map and ACPI discovery.
+  Status = FeaturePcdGet (PcdUsePlatformHobBuilder) ? ParsePlatformInfo () : BuildHobFromBl (HobInfo);
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "BuildHobFromBl Status = %r\n", Status));
+    DEBUG ((DEBUG_ERROR, "Failed to build bootloader HOBs: %r\n", Status));
     return Status;
   }
 
@@ -624,6 +663,10 @@ _ModuleEntryPoint (
   Status = LoadDxeCore (&DxeCoreEntryPoint);
   ASSERT_EFI_ERROR (Status);
 
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
   DEBUG ((DEBUG_INFO, "DxeCoreEntryPoint = 0x%lx\n", DxeCoreEntryPoint));
 
   //
@@ -633,11 +676,13 @@ _ModuleEntryPoint (
     HobInfo->BootMode = BOOT_ON_FLASH_UPDATE;
   }
 
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
   //
   // Mask off all legacy 8259 interrupt sources
   //
   IoWrite8 (LEGACY_8259_MASK_REGISTER_MASTER, 0xFF);
   IoWrite8 (LEGACY_8259_MASK_REGISTER_SLAVE, 0xFF);
+#endif
 
   Hob.HandoffInformationTable = (EFI_HOB_HANDOFF_INFO_TABLE *)GetFirstHob (EFI_HOB_TYPE_HANDOFF);
   HandOffToDxeCore (DxeCoreEntryPoint, Hob);
