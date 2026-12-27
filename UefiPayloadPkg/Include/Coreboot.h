@@ -85,6 +85,11 @@ struct cbuint64 {
 
 #define CB_HEADER_SIGNATURE  0x4F49424C
 
+// Coreboot table records can start on four-byte boundaries even when they
+// contain 64-bit fields. Assuming eight-byte alignment can cause a fault
+// before the AArch64 MMU is enabled.
+#pragma pack (push, 4)
+
 struct cb_header {
   UINT32    signature;
   UINT32    header_bytes;
@@ -321,6 +326,8 @@ struct cb_range {
   UINT64    range_start;
   UINT32    range_size;
 } __attribute__ ((packed));
+
+#pragma pack (pop)
 
 /** Consume one complete record from a coreboot table. **/
 STATIC
