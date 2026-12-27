@@ -290,6 +290,84 @@ GraphicsOutputDriverBindingSupported (
   }
 }
 
+/** Release resources allocated by PublishFrameBuffer. **/
+STATIC
+VOID
+FreeFrameBufferResources (
+  IN GRAPHICS_OUTPUT_PRIVATE_DATA  *Private
+  )
+{
+  if (Private->DevicePath != NULL) {
+    FreePool (Private->DevicePath);
+  }
+
+  if (Private->FrameBufferBltLibConfigure != NULL) {
+    FreePool (Private->FrameBufferBltLibConfigure);
+  }
+}
+
+/** Configure blitting and publish the framebuffer on a child device path. **/
+STATIC
+EFI_STATUS
+PublishFrameBuffer (
+  IN GRAPHICS_OUTPUT_PRIVATE_DATA  *Private,
+  IN EFI_PEI_GRAPHICS_INFO_HOB     *Info,
+  IN EFI_PHYSICAL_ADDRESS          FrameBufferBase,
+  IN EFI_DEVICE_PATH_PROTOCOL      *Parent OPTIONAL
+  )
+{
+  EFI_STATUS     Status;
+  RETURN_STATUS  ReturnStatus;
+
+  Private->GraphicsOutputMode.FrameBufferBase = FrameBufferBase;
+  Private->GraphicsOutputMode.FrameBufferSize = Info->FrameBufferSize;
+  Private->GraphicsOutputMode.Info            = &Info->GraphicsMode;
+  Private->GraphicsOutput.Mode                = &Private->GraphicsOutputMode;
+
+  //
+  // Create the FrameBufferBltLib configuration.
+  //
+  ReturnStatus = FrameBufferBltConfigure (
+                   (VOID *)(UINTN)FrameBufferBase,
+                   &Info->GraphicsMode,
+                   Private->FrameBufferBltLibConfigure,
+                   &Private->FrameBufferBltLibConfigureSize
+                   );
+  if (ReturnStatus == RETURN_BUFFER_TOO_SMALL) {
+    Private->FrameBufferBltLibConfigure = AllocatePool (Private->FrameBufferBltLibConfigureSize);
+    if (Private->FrameBufferBltLibConfigure == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    ReturnStatus = FrameBufferBltConfigure (
+                     (VOID *)(UINTN)FrameBufferBase,
+                     &Info->GraphicsMode,
+                     Private->FrameBufferBltLibConfigure,
+                     &Private->FrameBufferBltLibConfigureSize
+                     );
+  }
+
+  if (RETURN_ERROR (ReturnStatus)) {
+    return ReturnStatus;
+  }
+
+  Private->DevicePath = AppendDevicePathNode (Parent, (EFI_DEVICE_PATH_PROTOCOL *)&mGraphicsOutputAdrNode);
+  if (Private->DevicePath == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = gBS->InstallMultipleProtocolInterfaces (
+                  &Private->GraphicsOutputHandle,
+                  &gEfiGraphicsOutputProtocolGuid,
+                  &Private->GraphicsOutput,
+                  &gEfiDevicePathProtocolGuid,
+                  Private->DevicePath,
+                  NULL
+                  );
+
+  return Status;
+}
+
 /**
   Start the video controller.
 
@@ -310,7 +388,6 @@ GraphicsOutputDriverBindingStart (
   )
 {
   EFI_STATUS                         Status;
-  RETURN_STATUS                      ReturnStatus;
   GRAPHICS_OUTPUT_PRIVATE_DATA       *Private;
   EFI_PCI_IO_PROTOCOL                *PciIo;
   EFI_DEVICE_PATH                    *PciDevicePath;
@@ -468,15 +545,6 @@ GraphicsOutputDriverBindingStart (
     goto CloseProtocols;
   }
 
-  Private->GraphicsOutputMode.FrameBufferBase = FrameBufferBase;
-  Private->GraphicsOutputMode.FrameBufferSize = GraphicsInfo->FrameBufferSize;
-  Private->GraphicsOutputMode.Info            = &GraphicsInfo->GraphicsMode;
-
-  //
-  // Fix up Mode pointer in GraphicsOutput
-  //
-  Private->GraphicsOutput.Mode = &Private->GraphicsOutputMode;
-
   //
   // Set attributes
   //
@@ -499,47 +567,7 @@ GraphicsOutputDriverBindingStart (
     goto FreeMemory;
   }
 
-  //
-  // Create the FrameBufferBltLib configuration.
-  //
-  ReturnStatus = FrameBufferBltConfigure (
-                   (VOID *)(UINTN)Private->GraphicsOutput.Mode->FrameBufferBase,
-                   Private->GraphicsOutput.Mode->Info,
-                   Private->FrameBufferBltLibConfigure,
-                   &Private->FrameBufferBltLibConfigureSize
-                   );
-  if (ReturnStatus == RETURN_BUFFER_TOO_SMALL) {
-    Private->FrameBufferBltLibConfigure = AllocatePool (Private->FrameBufferBltLibConfigureSize);
-    if (Private->FrameBufferBltLibConfigure != NULL) {
-      ReturnStatus = FrameBufferBltConfigure (
-                       (VOID *)(UINTN)Private->GraphicsOutput.Mode->FrameBufferBase,
-                       Private->GraphicsOutput.Mode->Info,
-                       Private->FrameBufferBltLibConfigure,
-                       &Private->FrameBufferBltLibConfigureSize
-                       );
-    }
-  }
-
-  if (RETURN_ERROR (ReturnStatus)) {
-    Status = EFI_OUT_OF_RESOURCES;
-    goto RestorePciAttributes;
-  }
-
-  Private->DevicePath = AppendDevicePathNode (PciDevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&mGraphicsOutputAdrNode);
-  if (Private->DevicePath == NULL) {
-    Status = EFI_OUT_OF_RESOURCES;
-    goto RestorePciAttributes;
-  }
-
-  Status = gBS->InstallMultipleProtocolInterfaces (
-                  &Private->GraphicsOutputHandle,
-                  &gEfiGraphicsOutputProtocolGuid,
-                  &Private->GraphicsOutput,
-                  &gEfiDevicePathProtocolGuid,
-                  Private->DevicePath,
-                  NULL
-                  );
-
+  Status = PublishFrameBuffer (Private, GraphicsInfo, FrameBufferBase, PciDevicePath);
   if (!EFI_ERROR (Status)) {
     Status = gBS->OpenProtocol (
                     Controller,
@@ -563,7 +591,6 @@ GraphicsOutputDriverBindingStart (
     }
   }
 
-RestorePciAttributes:
   if (EFI_ERROR (Status)) {
     //
     // Restore original PCI attributes
@@ -579,14 +606,7 @@ RestorePciAttributes:
 FreeMemory:
   if (EFI_ERROR (Status)) {
     if (Private != NULL) {
-      if (Private->DevicePath != NULL) {
-        FreePool (Private->DevicePath);
-      }
-
-      if (Private->FrameBufferBltLibConfigure != NULL) {
-        FreePool (Private->FrameBufferBltLibConfigure);
-      }
-
+      FreeFrameBufferResources (Private);
       FreePool (Private);
     }
   }
@@ -709,8 +729,7 @@ GraphicsOutputDriverBindingStop (
                                );
     ASSERT_EFI_ERROR (Status);
 
-    FreePool (Private->DevicePath);
-    FreePool (Private->FrameBufferBltLibConfigure);
+    FreeFrameBufferResources (Private);
     mDriverStarted = FALSE;
   } else {
     Status = gBS->OpenProtocol (
@@ -763,6 +782,20 @@ InitializeGraphicsOutput (
 
   if ((HobStart == NULL) || (GET_GUID_HOB_DATA_SIZE (HobStart) < sizeof (EFI_PEI_GRAPHICS_INFO_HOB))) {
     return EFI_NOT_FOUND;
+  }
+
+  if (FeaturePcdGet (PcdStandaloneFrameBuffer)) {
+    STATIC GRAPHICS_OUTPUT_PRIVATE_DATA  Private;
+    EFI_PEI_GRAPHICS_INFO_HOB            *Info;
+
+    Info    = GET_GUID_HOB_DATA (HobStart);
+    Private = mGraphicsOutputInstanceTemplate;
+    Status  = PublishFrameBuffer (&Private, Info, Info->FrameBufferBase, NULL);
+    if (EFI_ERROR (Status)) {
+      FreeFrameBufferResources (&Private);
+    }
+
+    return Status;
   }
 
   Status = EfiLibInstallDriverBindingComponentName2 (

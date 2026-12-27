@@ -130,3 +130,6 @@ gUefiPayloadPkgTokenSpaceGuid.PcdRiscVTimeBaseFrequency|10000000|UINT32|0x000000
   ## Let PlatformSupportLib supply bootloader HOBs, including the memory
   #  map, firmware device and graphics, on platforms without PC tables.
   gUefiPayloadPkgTokenSpaceGuid.PcdUsePlatformHobBuilder|FALSE|BOOLEAN|0x10000021
+
+  ## Publish a single firmware framebuffer without a PCI controller.
+  gUefiPayloadPkgTokenSpaceGuid.PcdStandaloneFrameBuffer|FALSE|BOOLEAN|0x10000020

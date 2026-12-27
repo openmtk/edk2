@@ -28,6 +28,7 @@
   ComponentName.c
 
 [Packages]
+  UefiPayloadPkg/UefiPayloadPkg.dec
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
 
@@ -51,3 +52,6 @@
   gEfiGraphicsOutputProtocolGuid                ## BY_START
   gEfiDevicePathProtocolGuid                    ## BY_START
   gEfiPciIoProtocolGuid                         ## TO_START
+
+[FeaturePcd]
+  gUefiPayloadPkgTokenSpaceGuid.PcdStandaloneFrameBuffer
