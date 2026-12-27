@@ -15,6 +15,16 @@
 ///
 extern EFI_GUID  gLoaderMemoryMapInfoGuid;
 
+// E820 memory types used by MEMORY_MAP_ENTRY.Type.
+#define E820_RAM        1
+#define E820_RESERVED   2
+#define E820_ACPI       3
+#define E820_NVS        4
+#define E820_UNUSABLE   5
+#define E820_DISABLED   6
+#define E820_PMEM       7
+#define E820_UNDEFINED  8
+
 #pragma pack(1)
 typedef struct {
   UINT64    Base;

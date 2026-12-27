@@ -20,6 +20,42 @@
 #include <Coreboot.h>
 
 /**
+  Return the E820 type for a coreboot memory range.
+
+  @param[in] Type  Full 32-bit type from the coreboot memory table.
+
+  @return The corresponding E820 type, or E820_UNDEFINED for unknown types.
+**/
+STATIC
+UINT8
+CorebootToE820 (
+  IN UINT32  Type
+  )
+{
+  switch (Type) {
+    case CB_MEM_RESERVED:
+    case CB_MEM_VENDOR_RSVD:
+    case CB_MEM_TABLE:
+      return E820_RESERVED;
+
+    case CB_MEM_RAM:
+      return E820_RAM;
+
+    case CB_MEM_ACPI:
+      return E820_ACPI;
+
+    case CB_MEM_NVS:
+      return E820_NVS;
+
+    case CB_MEM_UNUSABLE:
+      return E820_UNUSABLE;
+
+    default:
+      return E820_UNDEFINED;
+  }
+}
+
+/**
   Convert a packed value from cbuint64 to a UINT64 value.
 
   @param  val      The pointer to packed data.
@@ -400,7 +436,7 @@ ParseMemoryInfo (
     Range          = MEM_RANGE_PTR (Rec, Index);
     MemoryMap.Base = cb_unpack64 (Range->start);
     MemoryMap.Size = cb_unpack64 (Range->size);
-    MemoryMap.Type = (UINT8)Range->type;
+    MemoryMap.Type = CorebootToE820 (Range->type);
     MemoryMap.Flag = 0;
     MemInfoCallback (&MemoryMap, Params);
   }
